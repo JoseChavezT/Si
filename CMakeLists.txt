@@ -2911,6 +2911,26 @@ if(ANDROID AND EXISTS "${CMAKE_SOURCE_DIR}/ext/tryled-cores/mgba/CMakeLists.txt"
 		BUILD_BYPRODUCTS ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/libmgba_libretro.so
 	)
 	add_dependencies(${CoreLibName} tryled_core_mgba)
+
+	# Play! (PS2). Draws with OpenGL ES 3 through Tryled's GPU core support.
+	if(EXISTS "${CMAKE_SOURCE_DIR}/ext/tryled-cores/play/CMakeLists.txt")
+		ExternalProject_Add(tryled_core_play
+			SOURCE_DIR "${CMAKE_SOURCE_DIR}/ext/tryled-cores/play"
+			BINARY_DIR "${CMAKE_BINARY_DIR}/tryled-cores/play"
+			CMAKE_ARGS
+				-DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}
+				-DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}
+				-DANDROID_ABI=${ANDROID_ABI}
+				-DANDROID_PLATFORM=${ANDROID_PLATFORM}
+				-DCMAKE_BUILD_TYPE=Release
+				"-DCMAKE_SHARED_LINKER_FLAGS=-Wl,-z,max-page-size=16384"
+				-DBUILD_LIBRETRO_CORE=ON -DBUILD_PLAY=OFF -DBUILD_TESTS=OFF
+			BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --target play_libretro
+			INSTALL_COMMAND ${CMAKE_COMMAND} -E copy <BINARY_DIR>/Source/ui_libretro/play_libretro_android.so ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/libplay_libretro.so
+			BUILD_BYPRODUCTS ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/libplay_libretro.so
+		)
+		add_dependencies(${CoreLibName} tryled_core_play)
+	endif()
 endif()
 
 # Most libretro cores ship a jni/Android.mk; build those with ndk-build.

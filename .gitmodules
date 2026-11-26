@@ -102,3 +102,6 @@
 [submodule "ext/tryled-cores/desmume2015"]
 	path = ext/tryled-cores/desmume2015
 	url = https://github.com/libretro/desmume2015.git
+[submodule "ext/tryled-cores/play"]
+	path = ext/tryled-cores/play
+	url = https://github.com/jpd002/Play-.git
