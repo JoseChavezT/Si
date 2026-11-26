@@ -58,6 +58,8 @@ private:
 	bool closing_ = false;  // Set from the pause menu; acted on once the menu has closed.
 
 	uint32_t pspButtons_ = 0;
+	Bounds frameRect_{};       // Where the game picture is drawn.
+	int pointerTouchId_ = -1;  // Touch acting as the console's touch screen / pointer.
 
 	std::vector<uint32_t> frame_;
 	int frameW_ = 0, frameH_ = 0;

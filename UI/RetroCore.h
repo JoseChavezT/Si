@@ -5,6 +5,7 @@
 // The core is a shared library packaged in the APK and loaded with dlopen().
 
 #include <cstdint>
+#include <map>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -15,6 +16,7 @@ struct RetroCoreInfo {
 	const char *console;   // "GBA", "SNES"...
 	const char *library;   // Shared library name, e.g. "libmgba_libretro.so".
 	const char *name;      // Human readable emulator name.
+	const char *options = nullptr;  // Core option values Tryled sets: "key=value;key=value".
 };
 
 // Name to show for a game of another console: the title inside a PS1 EBOOT (.pbp), else the file name.
@@ -47,6 +49,8 @@ public:
 
 	// Joypad state, as a RETRO_DEVICE_ID_JOYPAD_* bitmask.
 	void SetJoypad(uint32_t mask) { joypad_ = mask; }
+	// Touch screen / pointer, in libretro units (-0x7fff..0x7fff across the whole picture).
+	void SetPointer(bool pressed, int16_t x, int16_t y) { pointerDown_ = pressed; pointerX_ = x; pointerY_ = y; }
 
 	// Mixes (adds) the core's audio into a stereo int16 buffer at the given output rate.
 	void MixAudio(int16_t *out, int frames, int outRate);
@@ -98,6 +102,9 @@ private:
 	double resamplePos_ = 0.0;
 
 	uint32_t joypad_ = 0;
+	bool pointerDown_ = false;
+	int16_t pointerX_ = 0, pointerY_ = 0;
+	std::map<std::string, std::string> options_;
 
 	std::string systemDir_, saveDir_;
 

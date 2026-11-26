@@ -42,6 +42,8 @@ static const RetroCoreInfo g_retroCores[] = {
 	{ "WonderSwan", "libbeetle_wswan_libretro.so", "Beetle WonderSwan" },
 	{ "Atari 7800", "libprosystem_libretro.so", "ProSystem" },
 	{ "DOS", "libdosbox_pure_libretro.so", "DOSBox Pure" },
+	// Both DS screens side by side (big in landscape), and the touch screen driven by touch.
+	{ "DS", "libdesmume2015_libretro.so", "DeSmuME", "desmume_screens_layout=left/right;desmume_pointer_type=touch;desmume_pointer_mouse=enabled" },
 };
 
 const RetroCoreInfo *RetroCoreForConsole(const std::string &console) {
@@ -222,6 +224,21 @@ bool RetroCore::Load(const RetroCoreInfo &info, const Path &game, std::string *e
 		g_activeCore = this;
 	}
 	vfsUsed_ = false;
+	options_.clear();
+	if (info.options) {
+		std::string all = info.options;
+		size_t pos = 0;
+		while (pos < all.size()) {
+			size_t end = all.find(';', pos);
+			if (end == std::string::npos)
+				end = all.size();
+			const std::string item = all.substr(pos, end - pos);
+			const size_t eq = item.find('=');
+			if (eq != std::string::npos)
+				options_[item.substr(0, eq)] = item.substr(eq + 1);
+			pos = end + 1;
+		}
+	}
 	api_->retro_set_environment(&RetroCore::Environment);
 	api_->retro_init();
 	api_->retro_set_video_refresh(&RetroCore::VideoRefresh);
@@ -485,10 +502,19 @@ bool RetroCore::Environment(unsigned cmd, void *data) {
 	case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
 		((retro_log_callback *)data)->log = &RetroLog;
 		return true;
-	case RETRO_ENVIRONMENT_GET_VARIABLE:
-		// We use every core option's default value.
-		((retro_variable *)data)->value = nullptr;
+	case RETRO_ENVIRONMENT_GET_VARIABLE: {
+		// Core options: Tryled's own values for this console, the core's defaults for the rest.
+		retro_variable *var = (retro_variable *)data;
+		var->value = nullptr;
+		if (g_activeCore && var->key) {
+			auto it = g_activeCore->options_.find(var->key);
+			if (it != g_activeCore->options_.end()) {
+				var->value = it->second.c_str();
+				return true;
+			}
+		}
 		return false;
+	}
 	case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
 		*(bool *)data = false;
 		return true;
@@ -609,7 +635,18 @@ void RetroCore::InputPoll() {}
 
 int16_t RetroCore::InputState(unsigned port, unsigned device, unsigned index, unsigned id) {
 	RetroCore *core = g_activeCore;
-	if (!core || port != 0 || (device & RETRO_DEVICE_MASK) != RETRO_DEVICE_JOYPAD)
+	if (!core || port != 0)
+		return 0;
+	if ((device & RETRO_DEVICE_MASK) == RETRO_DEVICE_POINTER) {
+		switch (id) {
+		case RETRO_DEVICE_ID_POINTER_X: return core->pointerX_;
+		case RETRO_DEVICE_ID_POINTER_Y: return core->pointerY_;
+		case RETRO_DEVICE_ID_POINTER_PRESSED: return index == 0 && core->pointerDown_ ? 1 : 0;
+		case RETRO_DEVICE_ID_POINTER_COUNT: return core->pointerDown_ ? 1 : 0;
+		default: return 0;
+		}
+	}
+	if ((device & RETRO_DEVICE_MASK) != RETRO_DEVICE_JOYPAD)
 		return 0;
 	if (id == RETRO_DEVICE_ID_JOYPAD_MASK)
 		return (int16_t)core->joypad_;

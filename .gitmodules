@@ -99,3 +99,6 @@
 [submodule "ext/tryled-cores/dosbox_pure"]
 	path = ext/tryled-cores/dosbox_pure
 	url = https://github.com/libretro/dosbox-pure.git
+[submodule "ext/tryled-cores/desmume2015"]
+	path = ext/tryled-cores/desmume2015
+	url = https://github.com/libretro/desmume2015.git

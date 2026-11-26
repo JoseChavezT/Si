@@ -159,6 +159,37 @@ void RetroScreen::touch(const TouchInput &input) {
 	// Touching the screen brings back the touch controls after they faded out.
 	if (input.flags & TouchInputFlags::DOWN)
 		GamepadTouch();
+
+	// A touch on the game picture, away from the touch controls, is the console's touch screen
+	// (Nintendo DS stylus). The core picks the part of the picture that is the touch screen.
+	if ((input.flags & TouchInputFlags::DOWN) && pointerTouchId_ < 0 && frameRect_.w > 0.0f &&
+		frameRect_.Contains(input.x, input.y)) {
+		bool onControl = false;
+		if (root_) {
+			for (int i = 0; i < root_->GetNumSubviews(); i++) {
+				UI::View *v = root_->GetViewByIndex(i);
+				if (v->GetVisibility() == UI::V_VISIBLE && dynamic_cast<GamepadComponent *>(v) && v->GetBounds().Expand(8.0f).Contains(input.x, input.y)) {
+					onControl = true;
+					break;
+				}
+			}
+		}
+		if (!onControl)
+			pointerTouchId_ = input.id;
+	}
+	if (pointerTouchId_ >= 0 && input.id == pointerTouchId_) {
+		const float nx = std::clamp((input.x - frameRect_.x) / frameRect_.w, 0.0f, 1.0f);
+		const float ny = std::clamp((input.y - frameRect_.y) / frameRect_.h, 0.0f, 1.0f);
+		const bool up = (input.flags & (TouchInputFlags::UP | TouchInputFlags::CANCEL | TouchInputFlags::RELEASE_ALL)) != 0;
+		core_.SetPointer(!up, (int16_t)(nx * 65534.0f - 32767.0f), (int16_t)(ny * 65534.0f - 32767.0f));
+		if (up)
+			pointerTouchId_ = -1;
+		return;  // The pointer touch doesn't go to the touch controls.
+	}
+	if (input.flags & TouchInputFlags::RELEASE_ALL) {
+		core_.SetPointer(false, 0, 0);
+		pointerTouchId_ = -1;
+	}
 	UIScreen::touch(input);
 }
 
@@ -396,6 +427,7 @@ void RetroScreen::DrawBackground(UIContext &dc) {
 		w = b.h * aspect;
 	}
 	const Bounds dst = Bounds::FromCenterWH(b.centerX(), b.centerY(), w, h);
+	frameRect_ = dst;
 
 	if (!nearest_) {
 		// Sharp pixels: these consoles have very low resolutions.

@@ -976,7 +976,7 @@ private:
 // console using the file extension. Only PSP games can be played for now.
 // ---------------------------------------------------------------------------
 
-static const char *const g_tryledConsoleOrder[] = { "PSP", "PS1", "GBA", "GB", "SNES", "NES", "Mega Drive", "Master System", "Game Gear", "PC Engine", "Atari 2600", "Atari 7800", "WonderSwan", "DOS" };
+static const char *const g_tryledConsoleOrder[] = { "PSP", "PS1", "DS", "GBA", "GB", "SNES", "NES", "Mega Drive", "Master System", "Game Gear", "PC Engine", "Atari 2600", "Atari 7800", "WonderSwan", "DOS" };
 
 // .chd, .pbp and .iso can be PSP or PS1 games: look inside. Cached, it reads a little of each file.
 static std::string TryledDiscConsole(const Path &path, const std::string &ext) {
@@ -1041,6 +1041,8 @@ static std::string TryledConsoleOf(const Path &path) {
 		return "PSP";
 	if (ext == ".cue" || ext == ".m3u" || ext == ".ecm" || ext == ".img" || ext == ".mdf" || ext == ".toc" || ext == ".cbn" || ext == ".exe")
 		return "PS1";
+	if (ext == ".nds" || ext == ".dsi")
+		return "DS";
 	if (ext == ".gba")
 		return "GBA";
 	if (ext == ".gb" || ext == ".gbc")
