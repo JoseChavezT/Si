@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+
 // Tryled: game screen for non-PSP consoles, running a libretro core (see RetroCore.h).
 // Uses PPSSPP's touch controls and gamepad mapping: the PSP buttons are translated to a RetroPad.
 
@@ -58,6 +60,8 @@ private:
 	bool closing_ = false;  // Set from the pause menu; acted on once the menu has closed.
 
 	uint32_t pspButtons_ = 0;
+	std::atomic<uint32_t> extraButtons_{0};  // RetroPad L2/R2/L3/R3 (consoles with more buttons than the PSP).
+	bool fullPad_ = false;                    // PS2-style pad: two sticks, L2/R2/L3/R3.
 	Bounds frameRect_{};       // Where the game picture is drawn.
 	int pointerTouchId_ = -1;  // Touch acting as the console's touch screen / pointer.
 

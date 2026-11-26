@@ -5,12 +5,18 @@
 // The core is a shared library packaged in the APK and loaded with dlopen().
 
 #include <cstdint>
+#include <condition_variable>
+#include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
+#include <thread>
 #include <string>
 #include <vector>
 
 #include "Common/File/Path.h"
+#include "UI/RetroGL.h"
+#include "UI/libretro.h"
 
 struct RetroCoreInfo {
 	const char *console;   // "GBA", "SNES"...
@@ -67,6 +73,30 @@ public:
 	static bool AnyActive();
 
 private:
+	// Every call into the core runs on the core's own thread: GPU cores keep their GL context there.
+	void OnCoreThread(const std::function<void()> &fn);
+	void StopCoreThread();
+	bool LoadImpl(const RetroCoreInfo &info, const Path &game, std::string *error);
+	void UnloadImpl();
+	bool SaveStateImpl(int slot);
+	bool LoadStateImpl(int slot);
+	void SaveSRAMImpl();
+	static uintptr_t HwFramebuffer();
+	static retro_proc_address_t HwProcAddress(const char *sym);
+
+	std::thread thread_;
+	std::thread::id threadId_;
+	std::mutex taskLock_;
+	std::condition_variable taskCv_;
+	std::function<void()> task_;
+	bool taskPending_ = false;
+	bool quit_ = false;
+
+	// GPU cores (RETRO_ENVIRONMENT_SET_HW_RENDER).
+	bool hw_ = false;
+	retro_hw_render_callback hwcb_{};
+	std::unique_ptr<RetroGL> gl_;
+
 	void LoadSRAM();
 	Path StatePath(int slot) const;
 	Path SRAMPath() const;

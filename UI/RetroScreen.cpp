@@ -14,6 +14,8 @@
 #include "Core/KeyMap.h"
 #include "Core/HLE/sceCtrl.h"
 #include "UI/GamepadEmu.h"
+#include "Common/Input/KeyCodes.h"
+#include "Common/Data/Color/RGBAUtil.h"
 #include "UI/RetroScreen.h"
 #include "UI/libretro.h"
 #include "UI/TryledDraw.h"
@@ -50,13 +52,80 @@ RetroScreen::~RetroScreen() {
 	}
 }
 
+namespace {
+
+// Tryled: a touch button for the RetroPad buttons the PSP doesn't have (L2, R2, L3, R3).
+class TryledPadButton : public GamepadComponent {
+public:
+	TryledPadButton(const char *key, const char *label, uint32_t bit, std::atomic<uint32_t> *mask, UI::LayoutParams *lp)
+		: GamepadComponent(key, lp), label_(label), bit_(bit), mask_(mask) {}
+	bool Touch(const TouchInput &input) override {
+		const bool inside = bounds_.Contains(input.x, input.y);
+		if ((input.flags & TouchInputFlags::DOWN) && inside)
+			pointers_ |= 1u << (input.id & 31);
+		if (input.flags & (TouchInputFlags::UP | TouchInputFlags::CANCEL))
+			pointers_ &= ~(1u << (input.id & 31));
+		if (input.flags & TouchInputFlags::RELEASE_ALL)
+			pointers_ = 0;
+		if (pointers_)
+			mask_->fetch_or(bit_);
+		else
+			mask_->fetch_and(~bit_);
+		return inside;
+	}
+	void GetContentDimensions(const UIContext &dc, float &w, float &h) const override {
+		w = 64.0f;
+		h = 34.0f;
+	}
+	void Draw(UIContext &dc) override {
+		const float opacity = GamepadComponentOpacity(key_);
+		if (opacity <= 0.0f)
+			return;
+		const uint32_t c = colorAlpha(0xFFFFFF, opacity * (pointers_ ? 1.0f : 0.8f));
+		if (pointers_)
+			TryledDraw::FillRoundRect(dc, bounds_, bounds_.h * 0.5f, colorAlpha(0xFFFFFF, opacity * 0.35f));
+		TryledDraw::StrokeRoundRect(dc, bounds_, bounds_.h * 0.5f, 1.5f, c);
+		dc.SetFontStyle(dc.GetTheme().uiFontSmall);
+		dc.DrawText(label_, bounds_.centerX(), bounds_.centerY(), c, ALIGN_CENTER);
+	}
+
+private:
+	std::string label_;
+	uint32_t bit_;
+	std::atomic<uint32_t> *mask_;
+	uint32_t pointers_ = 0;
+};
+
+}  // namespace
+
 void RetroScreen::CreateViews() {
 	// Same touch controls as for PSP games (layout, opacity, custom buttons...).
 	const DeviceOrientation orientation = GetDeviceOrientation();
 	TouchControlConfig &touch = g_Config.GetTouchControlsConfig(orientation);
 	const Bounds &bounds = GetLayoutBounds(*screenManager()->getUIContext());
 	InitPadLayout(&touch, orientation, bounds.w, bounds.h);
-	root_ = CreatePadLayout(touch, bounds.w, bounds.h, &pauseTrigger_, &g_controlMapper);
+	fullPad_ = std::string(info_.console) == "PS2";
+	TouchControlConfig layout = touch;
+	if (fullPad_ && !layout.touchRightAnalogStick.show) {
+		// PS2 games need both sticks. The right one is normally hidden and its default spot is
+		// on top of the face buttons, so put it to their left (until the user places it).
+		layout.touchRightAnalogStick.show = true;
+		layout.touchRightAnalogStick.x = 0.72f;
+		layout.touchRightAnalogStick.y = 0.60f;
+	}
+	root_ = CreatePadLayout(layout, bounds.w, bounds.h, &pauseTrigger_, &g_controlMapper);
+	if (fullPad_) {
+		// L2/R2 under L/R, L3/R3 over the sticks.
+		using namespace UI;
+		auto place = [&](const ConfigTouchPos &pos, float dx, float dy) {
+			return new AnchorLayoutParams(pos.x * bounds.w + dx, pos.y * bounds.h + dy, NONE, NONE, Centering::Both);
+		};
+		ViewGroup *pad = (ViewGroup *)root_;
+		pad->Add(new TryledPadButton("L2 button", "L2", 1u << RETRO_DEVICE_ID_JOYPAD_L2, &extraButtons_, place(layout.touchLKey, 0.0f, 46.0f)));
+		pad->Add(new TryledPadButton("R2 button", "R2", 1u << RETRO_DEVICE_ID_JOYPAD_R2, &extraButtons_, place(layout.touchRKey, 0.0f, 46.0f)));
+		pad->Add(new TryledPadButton("L3 button", "L3", 1u << RETRO_DEVICE_ID_JOYPAD_L3, &extraButtons_, place(layout.touchAnalogStick, 0.0f, -92.0f)));
+		pad->Add(new TryledPadButton("R3 button", "R3", 1u << RETRO_DEVICE_ID_JOYPAD_R3, &extraButtons_, place(layout.touchRightAnalogStick, 0.0f, -92.0f)));
+	}
 	GamepadTouch();  // Show the controls when the game starts; they fade out later if set to.
 }
 
@@ -121,10 +190,14 @@ void RetroScreen::UpdateJoypad() {
 	// The stick, from a gamepad, the keyboard or the touch controls.
 	float stickX_, stickY_;
 	GamepadGetRetroAnalog(0, &stickX_, &stickY_);
-	if (stickY_ > dead) pad |= 1u << RETRO_DEVICE_ID_JOYPAD_UP;
-	if (stickY_ < -dead) pad |= 1u << RETRO_DEVICE_ID_JOYPAD_DOWN;
-	if (stickX_ < -dead) pad |= 1u << RETRO_DEVICE_ID_JOYPAD_LEFT;
-	if (stickX_ > dead) pad |= 1u << RETRO_DEVICE_ID_JOYPAD_RIGHT;
+	// Consoles with real sticks (PS2) get the stick as a stick only, not also as the d-pad.
+	if (!fullPad_) {
+		if (stickY_ > dead) pad |= 1u << RETRO_DEVICE_ID_JOYPAD_UP;
+		if (stickY_ < -dead) pad |= 1u << RETRO_DEVICE_ID_JOYPAD_DOWN;
+		if (stickX_ < -dead) pad |= 1u << RETRO_DEVICE_ID_JOYPAD_LEFT;
+		if (stickX_ > dead) pad |= 1u << RETRO_DEVICE_ID_JOYPAD_RIGHT;
+	}
+	pad |= extraButtons_.load();
 	core_.SetJoypad(pad);
 }
 
@@ -199,6 +272,24 @@ bool RetroScreen::UnsyncKey(const KeyInput &key) {
 		pauseFromButton_ = true;
 		pauseTrigger_ = true;
 		return true;
+	}
+	if (fullPad_) {
+		// L2/R2/L3/R3 straight from the gamepad (keys 1-4 on a keyboard): the PSP has no such buttons.
+		int bit = -1;
+		switch (key.keyCode) {
+		case NKCODE_BUTTON_L2: case NKCODE_1: bit = RETRO_DEVICE_ID_JOYPAD_L2; break;
+		case NKCODE_BUTTON_R2: case NKCODE_2: bit = RETRO_DEVICE_ID_JOYPAD_R2; break;
+		case NKCODE_BUTTON_THUMBL: case NKCODE_3: bit = RETRO_DEVICE_ID_JOYPAD_L3; break;
+		case NKCODE_BUTTON_THUMBR: case NKCODE_4: bit = RETRO_DEVICE_ID_JOYPAD_R3; break;
+		default: break;
+		}
+		if (bit >= 0) {
+			if (key.flags & KeyInputFlags::DOWN)
+				extraButtons_.fetch_or(1u << bit);
+			if (key.flags & KeyInputFlags::UP)
+				extraButtons_.fetch_and(~(1u << bit));
+			return true;
+		}
 	}
 	return g_controlMapper.Key(key, &pauseTrigger_);
 }

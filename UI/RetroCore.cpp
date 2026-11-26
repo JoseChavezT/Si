@@ -22,7 +22,9 @@
 #include "Core/System.h"
 #include "UI/libretro.h"
 #include "UI/RetroCore.h"
+#include "Common/Thread/ThreadUtil.h"
 #include "UI/RetroVFS.h"
+#include "UI/GamepadEmu.h"
 #include <memory>
 #include <map>
 #include "Core/ELF/ParamSFO.h"
@@ -42,6 +44,8 @@ static const RetroCoreInfo g_retroCores[] = {
 	{ "WonderSwan", "libbeetle_wswan_libretro.so", "Beetle WonderSwan" },
 	{ "Atari 7800", "libprosystem_libretro.so", "ProSystem" },
 	{ "DOS", "libdosbox_pure_libretro.so", "DOSBox Pure" },
+	// PS2: Play!, draws with the GPU (OpenGL ES 3 on Android), no BIOS needed.
+	{ "PS2", "libplay_libretro.so", "Play!" },
 	// Both DS screens side by side (big in landscape), and the touch screen driven by touch.
 	{ "DS", "libdesmume2015_libretro.so", "DeSmuME", "desmume_screens_layout=left/right;desmume_pointer_type=touch;desmume_pointer_mouse=enabled" },
 };
@@ -137,6 +141,88 @@ void RetroCore::MixActive(int16_t *out, int frames, int outRate) {
 
 RetroCore::~RetroCore() {
 	Unload();
+	StopCoreThread();
+}
+
+void RetroCore::OnCoreThread(const std::function<void()> &fn) {
+	if (std::this_thread::get_id() == threadId_) {
+		fn();  // Already on the core thread (a call from inside the core thread).
+		return;
+	}
+	std::unique_lock<std::mutex> lock(taskLock_);
+	if (!thread_.joinable()) {
+		quit_ = false;
+		thread_ = std::thread([this]() {
+			SetCurrentThreadName("RetroCore");
+			std::unique_lock<std::mutex> lock(taskLock_);
+			while (true) {
+				taskCv_.wait(lock, [this]() { return taskPending_ || quit_; });
+				if (quit_ && !taskPending_)
+					break;
+				std::function<void()> task = std::move(task_);
+				lock.unlock();
+				task();
+				lock.lock();
+				taskPending_ = false;
+				taskCv_.notify_all();
+			}
+		});
+		threadId_ = thread_.get_id();
+	}
+	taskCv_.wait(lock, [this]() { return !taskPending_; });
+	task_ = fn;
+	taskPending_ = true;
+	taskCv_.notify_all();
+	taskCv_.wait(lock, [this]() { return !taskPending_; });
+}
+
+void RetroCore::StopCoreThread() {
+	{
+		std::lock_guard<std::mutex> lock(taskLock_);
+		if (!thread_.joinable())
+			return;
+		quit_ = true;
+		taskCv_.notify_all();
+	}
+	thread_.join();
+	thread_ = std::thread();
+	threadId_ = std::thread::id();
+}
+
+bool RetroCore::Load(const RetroCoreInfo &info, const Path &game, std::string *error) {
+	bool ok = false;
+	OnCoreThread([&]() { ok = LoadImpl(info, game, error); });
+	return ok;
+}
+
+void RetroCore::Unload() {
+	OnCoreThread([&]() { UnloadImpl(); });
+}
+
+bool RetroCore::SaveState(int slot) {
+	bool ok = false;
+	OnCoreThread([&]() { ok = SaveStateImpl(slot); });
+	return ok;
+}
+
+bool RetroCore::LoadState(int slot) {
+	bool ok = false;
+	OnCoreThread([&]() { ok = LoadStateImpl(slot); });
+	return ok;
+}
+
+void RetroCore::SaveSRAM() {
+	OnCoreThread([&]() { SaveSRAMImpl(); });
+}
+
+uintptr_t RetroCore::HwFramebuffer() {
+	RetroCore *core = g_activeCore;
+	return core && core->gl_ ? core->gl_->Framebuffer() : 0;
+}
+
+retro_proc_address_t RetroCore::HwProcAddress(const char *sym) {
+	RetroCore *core = g_activeCore;
+	return core && core->gl_ ? (retro_proc_address_t)core->gl_->GetProcAddress(sym) : nullptr;
 }
 
 // Last lines the core logged, to explain a failed load to the user.
@@ -164,7 +250,7 @@ static void RetroLog(enum retro_log_level level, const char *fmt, ...) {
 		INFO_LOG(Log::System, "[core] %s", buf);
 }
 
-bool RetroCore::Load(const RetroCoreInfo &info, const Path &game, std::string *error) {
+bool RetroCore::LoadImpl(const RetroCoreInfo &info, const Path &game, std::string *error) {
 	Unload();
 	info_ = info;
 	game_ = game;
@@ -224,6 +310,8 @@ bool RetroCore::Load(const RetroCoreInfo &info, const Path &game, std::string *e
 		g_activeCore = this;
 	}
 	vfsUsed_ = false;
+	hw_ = false;
+	hwcb_ = {};
 	options_.clear();
 	if (info.options) {
 		std::string all = info.options;
@@ -331,6 +419,30 @@ bool RetroCore::Load(const RetroCoreInfo &info, const Path &game, std::string *e
 
 	retro_system_av_info av{};
 	api_->retro_get_system_av_info(&av);
+	if (hw_) {
+		const bool gles = hwcb_.context_type == RETRO_HW_CONTEXT_OPENGLES2 || hwcb_.context_type == RETRO_HW_CONTEXT_OPENGLES3 ||
+			hwcb_.context_type == RETRO_HW_CONTEXT_OPENGLES_VERSION;
+		int major = (int)hwcb_.version_major, minor = (int)hwcb_.version_minor;
+		if (hwcb_.context_type == RETRO_HW_CONTEXT_OPENGLES3 && major < 3) {
+			major = 3;
+			minor = 0;
+		} else if (hwcb_.context_type == RETRO_HW_CONTEXT_OPENGLES2) {
+			major = 2;
+			minor = 0;
+		} else if (hwcb_.context_type == RETRO_HW_CONTEXT_OPENGL && major < 2) {
+			major = 2;
+			minor = 1;
+		}
+		gl_.reset(new RetroGL());
+		std::string glError;
+		if (!gl_->Create(gles, major, minor, hwcb_.depth, hwcb_.stencil, (int)av.geometry.max_width, (int)av.geometry.max_height, &glError)) {
+			*error = std::string(info.name) + ": " + glError;
+			Unload();
+			return false;
+		}
+		if (hwcb_.context_reset)
+			hwcb_.context_reset();
+	}
 	fps_ = av.timing.fps > 1.0 ? av.timing.fps : 60.0;
 	sampleRate_ = av.timing.sample_rate > 1000.0 ? av.timing.sample_rate : 44100.0;
 	aspect_ = av.geometry.aspect_ratio > 0.0f ? av.geometry.aspect_ratio : (float)av.geometry.base_width / (float)std::max(1u, av.geometry.base_height);
@@ -347,7 +459,7 @@ bool RetroCore::Load(const RetroCoreInfo &info, const Path &game, std::string *e
 #endif
 }
 
-void RetroCore::Unload() {
+void RetroCore::UnloadImpl() {
 	if (!handle_)
 		return;
 	{
@@ -359,9 +471,15 @@ void RetroCore::Unload() {
 #if !PPSSPP_PLATFORM(WINDOWS)
 	if (api_) {
 		SaveSRAM();
+		if (hw_ && hwcb_.context_destroy && gl_ && gl_->IsValid())
+			hwcb_.context_destroy();
 		api_->retro_unload_game();
 		api_->retro_deinit();
 	}
+	if (gl_)
+		gl_->Destroy();
+	gl_.reset();
+	hw_ = false;
 	dlclose(handle_);
 #endif
 	handle_ = nullptr;
@@ -378,13 +496,17 @@ void RetroCore::Unload() {
 }
 
 void RetroCore::RunFrame() {
-	if (api_)
-		api_->retro_run();
+	OnCoreThread([&]() {
+		if (api_)
+			api_->retro_run();
+	});
 }
 
 void RetroCore::Reset() {
-	if (api_)
-		api_->retro_reset();
+	OnCoreThread([&]() {
+		if (api_)
+			api_->retro_reset();
+	});
 }
 
 bool RetroCore::TakeFrame(std::vector<uint32_t> *rgba, int *w, int *h) {
@@ -441,7 +563,7 @@ void RetroCore::LoadSRAM() {
 		memcpy(mem, data.data(), std::min(size, data.size()));
 }
 
-void RetroCore::SaveSRAM() {
+void RetroCore::SaveSRAMImpl() {
 	if (!api_)
 		return;
 	void *mem = api_->retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
@@ -450,7 +572,7 @@ void RetroCore::SaveSRAM() {
 		File::WriteDataToFile(false, mem, size, SRAMPath());
 }
 
-bool RetroCore::SaveState(int slot) {
+bool RetroCore::SaveStateImpl(int slot) {
 	if (!api_)
 		return false;
 	size_t size = api_->retro_serialize_size();
@@ -466,7 +588,7 @@ bool RetroCore::HasState(int slot) const {
 	return File::Exists(StatePath(slot));
 }
 
-bool RetroCore::LoadState(int slot) {
+bool RetroCore::LoadStateImpl(int slot) {
 	if (!api_)
 		return false;
 	std::string data;
@@ -554,6 +676,34 @@ bool RetroCore::Environment(unsigned cmd, void *data) {
 			g_activeCore->vfsUsed_ = true;
 		return true;
 	}
+	case RETRO_ENVIRONMENT_SET_HW_RENDER: {
+		// GPU cores: an offscreen GL context of their own, read back every frame.
+		retro_hw_render_callback *cb = (retro_hw_render_callback *)data;
+		if (!g_activeCore || !cb)
+			return false;
+		switch (cb->context_type) {
+		case RETRO_HW_CONTEXT_OPENGL:
+		case RETRO_HW_CONTEXT_OPENGL_CORE:
+		case RETRO_HW_CONTEXT_OPENGLES2:
+		case RETRO_HW_CONTEXT_OPENGLES3:
+		case RETRO_HW_CONTEXT_OPENGLES_VERSION:
+			break;
+		default:
+			return false;
+		}
+		cb->get_current_framebuffer = &RetroCore::HwFramebuffer;
+		cb->get_proc_address = &RetroCore::HwProcAddress;
+		g_activeCore->hwcb_ = *cb;
+		g_activeCore->hw_ = true;
+		return true;
+	}
+	case RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER:
+#if PPSSPP_PLATFORM(ANDROID)
+		*(unsigned *)data = RETRO_HW_CONTEXT_OPENGLES3;
+#else
+		*(unsigned *)data = RETRO_HW_CONTEXT_OPENGL_CORE;
+#endif
+		return true;
 	case RETRO_ENVIRONMENT_GET_LANGUAGE:
 		*(unsigned *)data = RETRO_LANGUAGE_SPANISH;
 		return true;
@@ -566,6 +716,20 @@ void RetroCore::VideoRefresh(const void *data, unsigned width, unsigned height, 
 	RetroCore *core = g_activeCore;
 	if (!core || !data)
 		return;  // NULL data means "duplicate the previous frame".
+	if (data == RETRO_HW_FRAME_BUFFER_VALID) {
+		// A GPU core finished a frame in our framebuffer: read it back.
+		if (!core->gl_)
+			return;
+		std::vector<uint32_t> pixels;
+		if (!core->gl_->ReadFrame((int)width, (int)height, core->hwcb_.bottom_left_origin, &pixels))
+			return;
+		std::lock_guard<std::mutex> guard(core->frameLock_);
+		core->frame_.swap(pixels);
+		core->frameW_ = (int)width;
+		core->frameH_ = (int)height;
+		core->frameNew_ = true;
+		return;
+	}
 	std::lock_guard<std::mutex> guard(core->frameLock_);
 	core->frame_.resize((size_t)width * height);
 	uint32_t *dst = core->frame_.data();
@@ -645,6 +809,16 @@ int16_t RetroCore::InputState(unsigned port, unsigned device, unsigned index, un
 		case RETRO_DEVICE_ID_POINTER_COUNT: return core->pointerDown_ ? 1 : 0;
 		default: return 0;
 		}
+	}
+	if ((device & RETRO_DEVICE_MASK) == RETRO_DEVICE_ANALOG) {
+		// Sticks from a gamepad, the keyboard or the touch controls. Tryled keeps "up" positive;
+		// libretro wants "down" positive.
+		if (index > RETRO_DEVICE_INDEX_ANALOG_RIGHT || id > RETRO_DEVICE_ID_ANALOG_Y)
+			return 0;
+		float x, y;
+		GamepadGetRetroAnalog((int)index, &x, &y);
+		const float v = id == RETRO_DEVICE_ID_ANALOG_X ? x : -y;
+		return (int16_t)std::clamp(v * 32767.0f, -32768.0f, 32767.0f);
 	}
 	if ((device & RETRO_DEVICE_MASK) != RETRO_DEVICE_JOYPAD)
 		return 0;

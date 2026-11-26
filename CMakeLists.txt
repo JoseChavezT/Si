@@ -1585,6 +1585,8 @@ if(NOT LIBRETRO)
 		UI/RetroCore.cpp
 	UI/RetroVFS.h
 	UI/RetroVFS.cpp
+	UI/RetroGL.h
+	UI/RetroGL.cpp
 		UI/RetroCore.h
 		UI/RetroScreen.cpp
 		UI/RetroScreen.h

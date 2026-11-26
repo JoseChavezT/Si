@@ -976,7 +976,7 @@ private:
 // console using the file extension. Only PSP games can be played for now.
 // ---------------------------------------------------------------------------
 
-static const char *const g_tryledConsoleOrder[] = { "PSP", "PS1", "DS", "GBA", "GB", "SNES", "NES", "Mega Drive", "Master System", "Game Gear", "PC Engine", "Atari 2600", "Atari 7800", "WonderSwan", "DOS" };
+static const char *const g_tryledConsoleOrder[] = { "PSP", "PS1", "PS2", "DS", "GBA", "GB", "SNES", "NES", "Mega Drive", "Master System", "Game Gear", "PC Engine", "Atari 2600", "Atari 7800", "WonderSwan", "DOS" };
 
 // .chd, .pbp and .iso can be PSP or PS1 games: look inside. Cached, it reads a little of each file.
 static std::string TryledDiscConsole(const Path &path, const std::string &ext) {
@@ -1009,8 +1009,11 @@ static std::string TryledDiscConsole(const Path &path, const std::string &ext) {
 				std::vector<u8> block(dev->GetBlockSize() * 2);
 				if (dev->ReadBlock(16, block.data())) {
 					const std::string text((const char *)block.data(), dev->GetBlockSize());
-					if (text.find("PLAYSTATION") != std::string::npos && text.find("PSP GAME") == std::string::npos)
-						result = "PS1";
+					if (text.find("PLAYSTATION") != std::string::npos && text.find("PSP GAME") == std::string::npos) {
+						// PS1 and PS2 discs both say PLAYSTATION. PS2 games are almost all DVDs:
+						// more than a CD can hold (~800 MB).
+						result = (uint64_t)dev->GetNumBlocks() * 2048 > 850ULL * 1024 * 1024 ? "PS2" : "PS1";
+					}
 				}
 			}
 			// Raw CD images (2352-byte sectors) are never PSP games.
@@ -1034,6 +1037,14 @@ static std::string TryledConsoleOf(const Path &path) {
 			c = (char)tolower((unsigned char)c);
 		if (lower.find("/dos/") != std::string::npos || lower.find("%2fdos%2f") != std::string::npos)
 			return "DOS";
+	}
+	// Anything in a folder called "PS2" is a PS2 game (discs, .elf homebrew).
+	if (ext == ".chd" || ext == ".iso" || ext == ".cso" || ext == ".elf" || ext == ".bin") {
+		std::string lower = path.ToString();
+		for (auto &c : lower)
+			c = (char)tolower((unsigned char)c);
+		if (lower.find("/ps2/") != std::string::npos || lower.find("%2fps2%2f") != std::string::npos)
+			return "PS2";
 	}
 	if (ext == ".chd" || ext == ".pbp" || ext == ".iso")
 		return TryledDiscConsole(path, ext);
@@ -1093,7 +1104,7 @@ static void TryledScanDir(const Path &dir, int depth, std::vector<std::pair<Path
 			continue;
 		// For EBOOT.PBP inside a game folder, only take the PBP itself (not .elf/.prx helpers).
 		std::string ext = f.fullName.GetFileExtension();
-		if ((ext == ".elf" || ext == ".prx"))
+		if ((ext == ".elf" || ext == ".prx") && console == "PSP")
 			continue;
 		out->push_back({ f.fullName, console });
 	}
