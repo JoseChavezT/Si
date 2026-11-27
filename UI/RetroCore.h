@@ -11,6 +11,7 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <pthread.h>
 #include <string>
 #include <vector>
 
@@ -88,7 +89,8 @@ private:
 	static uintptr_t HwFramebuffer();
 	static retro_proc_address_t HwProcAddress(const char *sym);
 
-	std::thread thread_;
+	pthread_t thread_{};
+	bool threadRunning_ = false;
 	std::thread::id threadId_;
 	std::mutex taskLock_;
 	std::condition_variable taskCv_;

@@ -5,6 +5,7 @@
 #include <cstring>
 #if !defined(_WIN32)
 #include <unistd.h>
+#include <pthread.h>
 #include <fcntl.h>
 #endif
 #include <cstdarg>
@@ -219,18 +220,21 @@ static void InstallCrashTrace(bool) {}
 #endif
 
 Path RetroTracePath() {
-	return GetSysDirectory(DIRECTORY_SYSTEM) / "TRYLED" / "lastrun.log";
+	// The app's own cache folder: always a plain, writable path (the PSP folder may be a
+	// storage-framework folder on Android).
+	return GetSysDirectory(DIRECTORY_APP_CACHE) / "tryled-lastrun.log";
 }
 
 static void BeginTrace(const RetroCoreInfo &info, const Path &game) {
 #if !defined(_WIN32)
 	if (g_traceFd >= 0)
 		close(g_traceFd);
-	File::CreateFullPath(GetSysDirectory(DIRECTORY_SYSTEM) / "TRYLED");
+	File::CreateFullPath(GetSysDirectory(DIRECTORY_APP_CACHE));
 	g_traceFd = open(RetroTracePath().c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
 	g_traceLines = 0;
 	RetroTrace("Juego: %s", game.GetFilename().c_str());
 	RetroTrace("Emulador: %s (%s)", info.name, info.console);
+	RetroTrace("Ruta del juego: %s", game.ToString().substr(0, 160).c_str());
 	InstallCrashTrace(true);
 #endif
 }
@@ -310,24 +314,42 @@ void RetroCore::OnCoreThread(const std::function<void()> &fn) {
 		return;
 	}
 	std::unique_lock<std::mutex> lock(taskLock_);
-	if (!thread_.joinable()) {
+	if (!threadRunning_) {
 		quit_ = false;
-		thread_ = std::thread([this]() {
+		// Our own thread with a big stack: Android gives new threads ~1 MB, and heavy cores
+		// (PS2...) need much more than that (desktop threads get 8 MB).
+		pthread_attr_t attr;
+		pthread_attr_init(&attr);
+		pthread_attr_setstacksize(&attr, 32 * 1024 * 1024);
+		pthread_t tid;
+		const int rc = pthread_create(&tid, &attr, [](void *arg) -> void * {
+			RetroCore *self = (RetroCore *)arg;
 			SetCurrentThreadName("RetroCore");
-			std::unique_lock<std::mutex> lock(taskLock_);
+			std::unique_lock<std::mutex> lock(self->taskLock_);
+			self->threadId_ = std::this_thread::get_id();
+			self->taskCv_.notify_all();
 			while (true) {
-				taskCv_.wait(lock, [this]() { return taskPending_ || quit_; });
-				if (quit_ && !taskPending_)
+				self->taskCv_.wait(lock, [self]() { return self->taskPending_ || self->quit_; });
+				if (self->quit_ && !self->taskPending_)
 					break;
-				std::function<void()> task = std::move(task_);
+				std::function<void()> task = std::move(self->task_);
 				lock.unlock();
 				task();
 				lock.lock();
-				taskPending_ = false;
-				taskCv_.notify_all();
+				self->taskPending_ = false;
+				self->taskCv_.notify_all();
 			}
-		});
-		threadId_ = thread_.get_id();
+			return nullptr;
+		}, this);
+		pthread_attr_destroy(&attr);
+		if (rc != 0) {
+			lock.unlock();
+			fn();  // Couldn't start the thread: run here rather than not at all.
+			return;
+		}
+		thread_ = tid;
+		threadRunning_ = true;
+		taskCv_.wait(lock, [this]() { return threadId_ != std::thread::id(); });
 	}
 	taskCv_.wait(lock, [this]() { return !taskPending_; });
 	task_ = fn;
@@ -339,13 +361,13 @@ void RetroCore::OnCoreThread(const std::function<void()> &fn) {
 void RetroCore::StopCoreThread() {
 	{
 		std::lock_guard<std::mutex> lock(taskLock_);
-		if (!thread_.joinable())
+		if (!threadRunning_)
 			return;
 		quit_ = true;
 		taskCv_.notify_all();
 	}
-	thread_.join();
-	thread_ = std::thread();
+	pthread_join(thread_, nullptr);
+	threadRunning_ = false;
 	threadId_ = std::thread::id();
 }
 
@@ -426,7 +448,9 @@ bool RetroCore::LoadImpl(const RetroCoreInfo &info, const Path &game, std::strin
 	*error = "No disponible en Windows";
 	return false;
 #else
+	RetroTrace("Cargando el emulador (%s)", info.library);
 	handle_ = dlopen(info.library, RTLD_NOW | RTLD_LOCAL);
+	RetroTrace(handle_ ? "Emulador cargado" : "No se pudo cargar el emulador: %s", handle_ ? "" : dlerror());
 	if (!handle_) {
 		*error = std::string("No se pudo cargar el emulador ") + info.name + ": " + dlerror();
 		return false;
@@ -495,8 +519,10 @@ bool RetroCore::LoadImpl(const RetroCoreInfo &info, const Path &game, std::strin
 			pos = end + 1;
 		}
 	}
+	RetroTrace("Iniciando el emulador");
 	api_->retro_set_environment(&RetroCore::Environment);
 	api_->retro_init();
+	RetroTrace("Emulador iniciado");
 	api_->retro_set_video_refresh(&RetroCore::VideoRefresh);
 	api_->retro_set_audio_sample(&RetroCore::AudioSample);
 	api_->retro_set_audio_sample_batch(&RetroCore::AudioSampleBatch);
