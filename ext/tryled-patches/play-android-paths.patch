@@ -1,8 +1,20 @@
 diff --git a/Source/ui_libretro/main_libretro.cpp b/Source/ui_libretro/main_libretro.cpp
-index 8a07c26..ac5e591 100644
+index 8a07c26..cff368d 100644
 --- a/Source/ui_libretro/main_libretro.cpp
 +++ b/Source/ui_libretro/main_libretro.cpp
-@@ -547,7 +547,21 @@ bool retro_load_game_special(unsigned game_type, const struct retro_game_info* i
+@@ -11,6 +11,11 @@
+ #include "PH_Libretro_Input.h"
+ 
+ #include "PathUtils.h"
++#ifdef __ANDROID__
++#include <dlfcn.h>
++#include <jni.h>
++#include "android/JavaVM.h"
++#endif
+ #include "PtrStream.h"
+ #include "MemStream.h"
+ 
+@@ -547,7 +552,40 @@ bool retro_load_game_special(unsigned game_type, const struct retro_game_info* i
  void retro_init()
  {
  #ifdef __ANDROID__
@@ -19,6 +31,25 @@ index 8a07c26..ac5e591 100644
 +			base = std::string(getenv("EXTERNAL_STORAGE")) + "/Play";
 +		std::error_code ec;
 +		fs::create_directories(fs::path(base) / "cache", ec);
++		// Tryled: Play!'s emulation thread attaches itself to the Java VM, which only the
++		// standalone app used to set. Find the app's VM (libnativehelper, Android 11+, or libart).
++		{
++			typedef jint (*GetVMsFn)(JavaVM**, jsize, jsize*);
++			GetVMsFn getVMs = nullptr;
++			const char* libs[] = { "libnativehelper.so", "libart.so" };
++			for(const char* lib : libs)
++			{
++				if(void* h = dlopen(lib, RTLD_NOW | RTLD_NOLOAD))
++					getVMs = (GetVMsFn)dlsym(h, "JNI_GetCreatedJavaVMs");
++				if(getVMs) break;
++			}
++			if(!getVMs)
++				getVMs = (GetVMsFn)dlsym(RTLD_DEFAULT, "JNI_GetCreatedJavaVMs");
++			JavaVM* vm = nullptr;
++			jsize count = 0;
++			if(getVMs && getVMs(&vm, 1, &count) == JNI_OK && count > 0 && vm)
++				Framework::CJavaVM::SetJavaVM(vm);
++		}
 +		Framework::PathUtils::SetFilesDirPath(base.c_str());
 +		Framework::PathUtils::SetCacheDirPath((base + "/cache").c_str());
 +	}

@@ -1794,22 +1794,22 @@ void MainScreen::update() {
 				lines.pop_back();
 			if (!lines.empty() && lines.back() != "FIN") {
 				std::string shown;
-				const size_t first = lines.size() > 14 ? lines.size() - 14 : 0;
+				const size_t first = lines.size() > 3 ? lines.size() - 3 : 0;  // Short: the buttons must fit.
 				for (size_t i = 0; i < lines.size(); i++) {
-					if (i < 2 || i >= first)  // The game and emulator, then the last steps.
-						shown += lines[i].substr(0, 110) + "\n";
+					if ((i < 1 || i >= first) && lines[i].rfind("  en ", 0) != 0)  // The game, then the last steps.
+						shown += lines[i].substr(0, 90) + "\n";
 					else if (i == 2 && first > 2)
 						shown += "...\n";
 				}
 				// Errors first: the line that says where it failed, then the steps.
 				std::string fault;
 				for (const std::string &l : lines) {
-					if (l.rfind("FALLO", 0) == 0 || l.rfind("llamado desde", 0) == 0 || l.rfind("CERRADO", 0) == 0)
-						fault += l.substr(0, 110) + "\n";
+					if (l.rfind("FALLO", 0) == 0 || l.rfind("llamado desde", 0) == 0)
+						fault = (l.rfind("FALLO", 0) == 0 ? std::string() : fault) + l.substr(0, 90) + "\n";  // The last fault only.
 				}
 				const std::string full = trace;
 				screenManager()->push(new UI::MessagePopupScreen("Tryled se cerró en la última partida",
-					(fault.empty() ? std::string() : fault + "\n") + shown + "\nPulsa \"Copiar registro\" y pégalo en el chat.",
+					(fault.empty() ? std::string() : fault + "\n") + shown + "Pulsa \"Copiar registro\" y pégalo en el chat.",
 					"Copiar registro", "Cerrar", [full](bool copy) {
 					if (copy) {
 						System_CopyStringToClipboard(full);
