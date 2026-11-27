@@ -325,6 +325,9 @@ void RetroCore::OnCoreThread(const std::function<void()> &fn) {
 		const int rc = pthread_create(&tid, &attr, [](void *arg) -> void * {
 			RetroCore *self = (RetroCore *)arg;
 			SetCurrentThreadName("RetroCore");
+			// Opening games from Android folders goes through Java (content URIs): this thread
+			// must be known to the JVM, or PPSSPP aborts.
+			AttachThreadToJNI();
 			std::unique_lock<std::mutex> lock(self->taskLock_);
 			self->threadId_ = std::this_thread::get_id();
 			self->taskCv_.notify_all();
@@ -339,6 +342,8 @@ void RetroCore::OnCoreThread(const std::function<void()> &fn) {
 				self->taskPending_ = false;
 				self->taskCv_.notify_all();
 			}
+			lock.unlock();
+			DetachThreadFromJNI();
 			return nullptr;
 		}, this);
 		pthread_attr_destroy(&attr);
