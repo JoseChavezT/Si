@@ -497,6 +497,14 @@ bool RetroCore::LoadImpl(const RetroCoreInfo &info, const Path &game, std::strin
 	Path base = GetSysDirectory(DIRECTORY_SYSTEM) / "TRYLED";
 	systemDir_ = (base / "BIOS").ToString();
 	saveDir_ = (base / "SAVES").ToString();
+	if (base.Type() == PathType::CONTENT_URI) {
+		// Cores use plain file access: give them the app's own folder instead of a storage-framework one.
+		const Path appBase = GetSysDirectory(DIRECTORY_APP_CACHE) / "TRYLED";
+		systemDir_ = (appBase / "BIOS").ToString();
+		saveDir_ = (appBase / "SAVES").ToString();
+		File::CreateFullPath(appBase / "BIOS");
+		File::CreateFullPath(appBase / "SAVES");
+	}
 	File::CreateFullPath(base / "BIOS");
 	File::CreateFullPath(base / "SAVES");
 	File::CreateFullPath(base / "STATES");

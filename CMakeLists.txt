@@ -2917,6 +2917,8 @@ if(ANDROID AND EXISTS "${CMAKE_SOURCE_DIR}/ext/tryled-cores/mgba/CMakeLists.txt"
 		ExternalProject_Add(tryled_core_play
 			SOURCE_DIR "${CMAKE_SOURCE_DIR}/ext/tryled-cores/play"
 			BINARY_DIR "${CMAKE_BINARY_DIR}/tryled-cores/play"
+			# Tryled's fix for Play!'s data and cache folders on Android (applied once).
+			PATCH_COMMAND sh -c "git apply --reverse --check ${CMAKE_SOURCE_DIR}/ext/tryled-patches/play-android-paths.patch 2>/dev/null || git apply ${CMAKE_SOURCE_DIR}/ext/tryled-patches/play-android-paths.patch"
 			CMAKE_ARGS
 				-DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}
 				-DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}

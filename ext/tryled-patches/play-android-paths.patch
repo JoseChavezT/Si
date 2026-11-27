@@ -1,0 +1,27 @@
+diff --git a/Source/ui_libretro/main_libretro.cpp b/Source/ui_libretro/main_libretro.cpp
+index 8a07c26..ac5e591 100644
+--- a/Source/ui_libretro/main_libretro.cpp
++++ b/Source/ui_libretro/main_libretro.cpp
+@@ -547,7 +547,21 @@ bool retro_load_game_special(unsigned game_type, const struct retro_game_info* i
+ void retro_init()
+ {
+ #ifdef __ANDROID__
+-	Framework::PathUtils::SetFilesDirPath(getenv("EXTERNAL_STORAGE"));
++	{
++		// Tryled: keep Play!'s data and cache in the folder the frontend gives for saves (a plain,
++		// writable path). The cache path was never set here and stayed empty, and creating a
++		// folder there threw an uncaught exception that closed the app.
++		const char* saveDir = nullptr;
++		std::string base;
++		if(g_environ_cb && g_environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &saveDir) && saveDir && *saveDir)
++			base = std::string(saveDir) + "/Play";
++		else if(getenv("EXTERNAL_STORAGE"))
++			base = std::string(getenv("EXTERNAL_STORAGE")) + "/Play";
++		std::error_code ec;
++		fs::create_directories(fs::path(base) / "cache", ec);
++		Framework::PathUtils::SetFilesDirPath(base.c_str());
++		Framework::PathUtils::SetCacheDirPath((base + "/cache").c_str());
++	}
+ #endif
+ 	CLog::GetInstance().Print(LOG_NAME, "%s\n", __FUNCTION__);
+ 
