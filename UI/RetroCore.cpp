@@ -144,6 +144,7 @@ void RetroTrace(const char *fmt, ...) {
 
 #if !defined(_WIN32)
 #include <signal.h>
+#include <ucontext.h>
 #include <unwind.h>
 #include <dlfcn.h>
 
@@ -167,6 +168,29 @@ static _Unwind_Reason_Code TraceFrame(struct _Unwind_Context *ctx, void *arg) {
 
 static void CrashHandler(int sig, siginfo_t *si, void *uc) {
 	RetroTrace("CERRADO: señal %d (dirección %p)", sig, si ? si->si_addr : nullptr);
+	// Where it happened: the instruction that faulted and its caller, from the signal context.
+	{
+		uintptr_t pc = 0, lr = 0;
+#if defined(__aarch64__)
+		pc = ((ucontext_t *)uc)->uc_mcontext.pc;
+		lr = ((ucontext_t *)uc)->uc_mcontext.regs[30];
+#elif defined(__x86_64__)
+		pc = ((ucontext_t *)uc)->uc_mcontext.gregs[REG_RIP];
+#endif
+		const uintptr_t addrs[2] = { pc, lr };
+		const char *labels[2] = { "FALLO", "llamado desde" };
+		for (int i = 0; i < 2; i++) {
+			if (!addrs[i])
+				continue;
+			Dl_info info{};
+			if (dladdr((void *)addrs[i], &info) && info.dli_fname) {
+				const char *lib = strrchr(info.dli_fname, '/');
+				RetroTrace("%s: %s +0x%lx %s", labels[i], lib ? lib + 1 : info.dli_fname, (unsigned long)(addrs[i] - (uintptr_t)info.dli_fbase), info.dli_sname ? info.dli_sname : "");
+			} else {
+				RetroTrace("%s: %p", labels[i], (void *)addrs[i]);
+			}
+		}
+	}
 	TraceBacktrace bt{ 0 };
 	_Unwind_Backtrace(&TraceFrame, &bt);
 	for (int i = 0; i < 5; i++) {

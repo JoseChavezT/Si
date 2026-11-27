@@ -41,6 +41,7 @@
 #include "UI/BackgroundAudio.h"
 #include "UI/EmuScreen.h"
 #include "UI/MainScreen.h"
+#include "Common/System/Request.h"
 #include "UI/GameScreen.h"
 #include "UI/GameInfoCache.h"
 #include "UI/GameSettingsScreen.h"
@@ -1800,8 +1801,21 @@ void MainScreen::update() {
 					else if (i == 2 && first > 2)
 						shown += "...\n";
 				}
+				// Errors first: the line that says where it failed, then the steps.
+				std::string fault;
+				for (const std::string &l : lines) {
+					if (l.rfind("FALLO", 0) == 0 || l.rfind("llamado desde", 0) == 0 || l.rfind("CERRADO", 0) == 0)
+						fault += l.substr(0, 110) + "\n";
+				}
+				const std::string full = trace;
 				screenManager()->push(new UI::MessagePopupScreen("Tryled se cerró en la última partida",
-					shown + "\nHaz una captura de esto para revisarlo.", "Aceptar", "", [](bool) {}));
+					(fault.empty() ? std::string() : fault + "\n") + shown + "\nPulsa \"Copiar registro\" y pégalo en el chat.",
+					"Copiar registro", "Cerrar", [full](bool copy) {
+					if (copy) {
+						System_CopyStringToClipboard(full);
+						g_OSD.Show(OSDType::MESSAGE_SUCCESS, "Registro copiado. Pégalo en el chat.", 3.0f);
+					}
+				}));
 			}
 			File::Rename(tracePath, tracePath.WithReplacedExtension(".shown.log"));
 		}
