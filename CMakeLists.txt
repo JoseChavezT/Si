@@ -2927,6 +2927,9 @@ if(ANDROID AND EXISTS "${CMAKE_SOURCE_DIR}/ext/tryled-cores/mgba/CMakeLists.txt"
 				-DCMAKE_BUILD_TYPE=Release
 				"-DCMAKE_SHARED_LINKER_FLAGS=-Wl,-z,max-page-size=16384"
 				-DBUILD_LIBRETRO_CORE=ON -DBUILD_PLAY=OFF -DBUILD_TESTS=OFF
+				# No memory-protection faults to detect self-modifying code: on Android they went
+				# unhandled from the ARM64 JIT and closed the app.
+				-DCMAKE_CXX_FLAGS=-DDISABLE_PROTECTION
 			BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --target play_libretro
 			INSTALL_COMMAND ${CMAKE_COMMAND} -E copy <BINARY_DIR>/Source/ui_libretro/play_libretro_android.so ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/libplay_libretro.so
 			BUILD_BYPRODUCTS ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/libplay_libretro.so
