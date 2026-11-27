@@ -5,6 +5,7 @@
 #include <cstring>
 #if !defined(_WIN32)
 #include <unistd.h>
+#include <fcntl.h>
 #endif
 #include <cstdarg>
 #include <algorithm>
@@ -24,6 +25,7 @@
 #include "UI/RetroCore.h"
 #include "Common/Thread/ThreadUtil.h"
 #include "UI/RetroVFS.h"
+#include "Common/Net/URL.h"
 #include "UI/GamepadEmu.h"
 #include <memory>
 #include <map>
@@ -84,6 +86,164 @@ struct RetroCore::Api {
 static RetroCore *g_activeCore = nullptr;
 // Guards g_activeCore against the audio thread while a core is loaded or unloaded.
 static std::mutex g_activeLock;
+
+#if PPSSPP_PLATFORM(ANDROID)
+bool Tryled_HasAllFilesAccess();
+void Tryled_RequestAllFilesAccess();
+#else
+static bool Tryled_HasAllFilesAccess() { return false; }
+static void Tryled_RequestAllFilesAccess() {}
+#endif
+
+// content://com.android.externalstorage.documents/tree/.../document/primary%3AJuegos%2FMGS.iso
+//   -> /storage/emulated/0/Juegos/MGS.iso  (SD cards: XXXX-XXXX:path -> /storage/XXXX-XXXX/path)
+static std::string ContentUriToFilePath(const Path &game) {
+	const std::string uri = game.ToString();
+	if (uri.find("com.android.externalstorage.documents") == std::string::npos)
+		return "";
+	const size_t pos = uri.rfind("/document/");
+	if (pos == std::string::npos)
+		return "";
+	const std::string docId = UriDecode(uri.substr(pos + 10));
+	const size_t colon = docId.find(':');
+	if (colon == std::string::npos)
+		return "";
+	const std::string volume = docId.substr(0, colon), rel = docId.substr(colon + 1);
+	if (volume == "primary")
+		return "/storage/emulated/0/" + rel;
+	if (volume == "home")
+		return "/storage/emulated/0/Documents/" + rel;
+	return "/storage/" + volume + "/" + rel;
+}
+
+// ---------------------------------------------------------------------------
+// Tryled: a trace of each game launch (and of a crash, if any), in PSP/SYSTEM/TRYLED/lastrun.log,
+// shown on the next start when the app closed unexpectedly.
+// ---------------------------------------------------------------------------
+static int g_traceFd = -1;
+static int g_traceLines = 0;
+
+void RetroTrace(const char *fmt, ...) {
+#if !defined(_WIN32)
+	if (g_traceFd < 0 || g_traceLines > 400)
+		return;
+	char buf[600];
+	va_list args;
+	va_start(args, fmt);
+	int n = vsnprintf(buf, sizeof(buf) - 2, fmt, args);
+	va_end(args);
+	if (n < 0)
+		return;
+	n = std::min(n, (int)sizeof(buf) - 2);
+	buf[n++] = '\n';
+	if (write(g_traceFd, buf, n) < 0) {}
+	g_traceLines++;
+#endif
+}
+
+#if !defined(_WIN32)
+#include <signal.h>
+#include <unwind.h>
+#include <dlfcn.h>
+
+static const int kCrashSignals[] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT };
+static struct sigaction g_oldActions[5];
+static bool g_crashHandlerOn = false;
+
+struct TraceBacktrace { int depth; };
+static _Unwind_Reason_Code TraceFrame(struct _Unwind_Context *ctx, void *arg) {
+	TraceBacktrace *bt = (TraceBacktrace *)arg;
+	const uintptr_t pc = _Unwind_GetIP(ctx);
+	if (pc) {
+		Dl_info info{};
+		if (dladdr((void *)pc, &info) && info.dli_fname) {
+			const char *lib = strrchr(info.dli_fname, '/');
+			RetroTrace("  en %s +0x%lx %s", lib ? lib + 1 : info.dli_fname, (unsigned long)(pc - (uintptr_t)info.dli_fbase), info.dli_sname ? info.dli_sname : "");
+		}
+	}
+	return ++bt->depth < 16 ? _URC_NO_REASON : _URC_END_OF_STACK;
+}
+
+static void CrashHandler(int sig, siginfo_t *si, void *uc) {
+	RetroTrace("CERRADO: señal %d (dirección %p)", sig, si ? si->si_addr : nullptr);
+	TraceBacktrace bt{ 0 };
+	_Unwind_Backtrace(&TraceFrame, &bt);
+	for (int i = 0; i < 5; i++) {
+		if (kCrashSignals[i] != sig)
+			continue;
+		const struct sigaction &old = g_oldActions[i];
+		if ((old.sa_flags & SA_SIGINFO) && old.sa_sigaction) {
+			old.sa_sigaction(sig, si, uc);  // e.g. PPSSPP's own handler; it may fix the fault.
+			return;
+		}
+		if (old.sa_handler != SIG_DFL && old.sa_handler != SIG_IGN && old.sa_handler) {
+			old.sa_handler(sig);
+			return;
+		}
+		sigaction(sig, &old, nullptr);  // Default action: the fault happens again and ends the app.
+		return;
+	}
+}
+
+// g_oldActions: what we pass signals on to (the core's handler once it installs one).
+// g_origActions: what was there before the game; restored when the game ends (the core's
+// handler code is unloaded with it).
+static struct sigaction g_origActions[5];
+
+static void InstallCrashTrace(bool on) {
+	if (!on) {
+		if (g_crashHandlerOn) {
+			for (int i = 0; i < 5; i++)
+				sigaction(kCrashSignals[i], &g_origActions[i], nullptr);
+		}
+		g_crashHandlerOn = false;
+		return;
+	}
+	struct sigaction sa{};
+	sa.sa_sigaction = &CrashHandler;
+	sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+	sigemptyset(&sa.sa_mask);
+	for (int i = 0; i < 5; i++) {
+		struct sigaction current{};
+		sigaction(kCrashSignals[i], &sa, &current);
+		if (!g_crashHandlerOn)
+			g_origActions[i] = current;
+		// Chain to whatever was installed, unless it's us already.
+		if (!((current.sa_flags & SA_SIGINFO) && current.sa_sigaction == &CrashHandler))
+			g_oldActions[i] = current;
+	}
+	g_crashHandlerOn = true;
+}
+#else
+static void InstallCrashTrace(bool) {}
+#endif
+
+Path RetroTracePath() {
+	return GetSysDirectory(DIRECTORY_SYSTEM) / "TRYLED" / "lastrun.log";
+}
+
+static void BeginTrace(const RetroCoreInfo &info, const Path &game) {
+#if !defined(_WIN32)
+	if (g_traceFd >= 0)
+		close(g_traceFd);
+	File::CreateFullPath(GetSysDirectory(DIRECTORY_SYSTEM) / "TRYLED");
+	g_traceFd = open(RetroTracePath().c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+	g_traceLines = 0;
+	RetroTrace("Juego: %s", game.GetFilename().c_str());
+	RetroTrace("Emulador: %s (%s)", info.name, info.console);
+	InstallCrashTrace(true);
+#endif
+}
+
+static void EndTrace() {
+#if !defined(_WIN32)
+	InstallCrashTrace(false);
+	RetroTrace("FIN");
+	if (g_traceFd >= 0)
+		close(g_traceFd);
+	g_traceFd = -1;
+#endif
+}
 
 std::string TryledGameTitle(const Path &game) {
 	const std::string fallback = game.WithReplacedExtension("").GetFilename();
@@ -244,6 +404,12 @@ static void RetroLog(enum retro_log_level level, const char *fmt, ...) {
 			g_coreLastLog = line;
 		}
 	}
+	{
+		std::string line(buf);
+		while (!line.empty() && (line.back() == '\n' || line.back() == '\r'))
+			line.pop_back();
+		RetroTrace("[emulador] %s", line.c_str());
+	}
 	if (level >= RETRO_LOG_WARN)
 		WARN_LOG(Log::System, "[core] %s", buf);
 	else
@@ -252,6 +418,7 @@ static void RetroLog(enum retro_log_level level, const char *fmt, ...) {
 
 bool RetroCore::LoadImpl(const RetroCoreInfo &info, const Path &game, std::string *error) {
 	Unload();
+	BeginTrace(info, game);
 	info_ = info;
 	game_ = game;
 
@@ -310,6 +477,7 @@ bool RetroCore::LoadImpl(const RetroCoreInfo &info, const Path &game, std::strin
 		g_activeCore = this;
 	}
 	vfsUsed_ = false;
+	framesRun_ = 0;
 	hw_ = false;
 	hwcb_ = {};
 	options_.clear();
@@ -358,7 +526,24 @@ bool RetroCore::LoadImpl(const RetroCoreInfo &info, const Path &game, std::strin
 				}
 			}
 		}
-		if (fd_ < 0) {
+		std::string realPath;
+		if (fd_ < 0 && Tryled_HasAllFilesAccess())
+			realPath = ContentUriToFilePath(game);
+		if (fd_ < 0 && !realPath.empty()) {
+			// With "All files access", the core opens the game by its real path. No copy.
+			pathStr = realPath;
+			RetroTrace("Ruta real: %s", realPath.c_str());
+		} else if (fd_ < 0) {
+			File::FileInfo srcInfo;
+			if (File::GetFileInfo(game, &srcInfo) && srcInfo.size > 256ULL * 1024 * 1024) {
+				// Too big to copy (PS2 discs are GBs): this core needs to open it by path.
+				Tryled_RequestAllFilesAccess();
+				*error = "Para abrir este juego, Tryled necesita el permiso \"Acceso a todos los archivos\". Actívalo en la pantalla que se abre y vuelve a pulsar Jugar.";
+				Unload();
+				return false;
+			}
+		}
+		if (fd_ < 0 && realPath.empty()) {
 			// A .cue and its tracks (or a fallback): copy them to the app's cache folder.
 			Path cacheDir = GetSysDirectory(DIRECTORY_APP_CACHE) / "TRYLED";
 			File::CreateFullPath(cacheDir);
@@ -407,6 +592,7 @@ bool RetroCore::LoadImpl(const RetroCoreInfo &info, const Path &game, std::strin
 		std::lock_guard<std::mutex> guard(g_coreLogLock);
 		g_coreLastLog.clear();
 	}
+	RetroTrace("Abriendo el juego: %s", gameInfo.path ? gameInfo.path : "(datos)");
 	if (!api_->retro_load_game(&gameInfo)) {
 		*error = std::string(info.name) + " no pudo abrir este juego.";
 		std::lock_guard<std::mutex> guard(g_coreLogLock);
@@ -416,6 +602,11 @@ bool RetroCore::LoadImpl(const RetroCoreInfo &info, const Path &game, std::strin
 		return false;
 	}
 	api_->retro_set_controller_port_device(0, RETRO_DEVICE_JOYPAD);
+
+	// The core may have installed its own crash handlers while loading: put ours first again
+	// (it passes every signal on to them).
+	InstallCrashTrace(true);
+	RetroTrace("Juego abierto");
 
 	retro_system_av_info av{};
 	api_->retro_get_system_av_info(&av);
@@ -440,8 +631,10 @@ bool RetroCore::LoadImpl(const RetroCoreInfo &info, const Path &game, std::strin
 			Unload();
 			return false;
 		}
+		RetroTrace("Contexto GPU creado (%s %d.%d)", gles ? "OpenGL ES" : "OpenGL", major, minor);
 		if (hwcb_.context_reset)
 			hwcb_.context_reset();
+		RetroTrace("Gráficos del emulador listos");
 	}
 	fps_ = av.timing.fps > 1.0 ? av.timing.fps : 60.0;
 	sampleRate_ = av.timing.sample_rate > 1000.0 ? av.timing.sample_rate : 44100.0;
@@ -460,8 +653,10 @@ bool RetroCore::LoadImpl(const RetroCoreInfo &info, const Path &game, std::strin
 }
 
 void RetroCore::UnloadImpl() {
-	if (!handle_)
+	if (!handle_) {
+		EndTrace();
 		return;
+	}
 	{
 		// Stop the audio thread from touching this core from now on.
 		std::lock_guard<std::mutex> guard(g_activeLock);
@@ -487,6 +682,7 @@ void RetroCore::UnloadImpl() {
 	api_ = nullptr;
 	gameData_.clear();
 	RetroVFS::SetGameFile("", -1);
+	EndTrace();
 #if !defined(_WIN32)
 	if (fd_ >= 0) {
 		close(fd_);
@@ -497,8 +693,14 @@ void RetroCore::UnloadImpl() {
 
 void RetroCore::RunFrame() {
 	OnCoreThread([&]() {
-		if (api_)
-			api_->retro_run();
+		if (!api_)
+			return;
+		if (framesRun_ < 3)
+			RetroTrace("Ejecutando el cuadro %d", framesRun_ + 1);
+		api_->retro_run();
+		if (framesRun_ < 3)
+			RetroTrace("Cuadro %d listo", framesRun_ + 1);
+		framesRun_++;
 	});
 }
 

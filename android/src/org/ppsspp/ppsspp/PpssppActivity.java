@@ -1076,6 +1076,7 @@ public class PpssppActivity extends AppCompatActivity implements SensorEventList
 		updateSustainedPerformanceMode();
 		sizeManager.onResume();
 		updateSystemUiVisibility();
+		reportAllFilesAccess();
 
 		// OK, config should be initialized, we can query for screen rotation.
 		updateScreenRotation("onResume");
@@ -1487,8 +1488,33 @@ public class PpssppActivity extends AppCompatActivity implements SensorEventList
 		}
 	}
 
+	// Tryled: "All files access", so the emulators of other consoles can open games by path.
+	private void reportAllFilesAccess() {
+		boolean granted = true;
+		if (Build.VERSION.SDK_INT >= 30) {
+			granted = Environment.isExternalStorageManager();
+		}
+		try {
+			NativeApp.sendMessageFromJava("tryled_allfiles", granted ? "1" : "0");
+		} catch (Throwable e) {
+			// Native side not ready yet; onResume will report again.
+		}
+	}
+
 	public boolean processCommand(String command, String params) {
 		SurfaceView surfView = javaGL ? mGLSurfaceView : mSurfaceView;
+		if (command.equals("tryled_allfiles")) {
+			if (Build.VERSION.SDK_INT >= 30) {
+				try {
+					Intent intent = new Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
+					intent.setData(Uri.parse("package:" + getPackageName()));
+					startActivity(intent);
+				} catch (Exception e) {
+					startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+				}
+			}
+			return true;
+		}
 		if (command.equals("launchBrowser")) {
 			// Special case for twitter
 			if (params.startsWith("https://twitter.com/#!/")) {

@@ -347,6 +347,12 @@ static void EmuThreadJoin() {
 	INFO_LOG(Log::System, "EmuThreadJoin - joined");
 }
 
+// Tryled: Android "All files access" (MANAGE_EXTERNAL_STORAGE), reported by the activity on resume.
+static std::atomic<bool> g_tryledAllFiles{ false };
+bool Tryled_HasAllFilesAccess() { return g_tryledAllFiles.load(); }
+static void PushCommand(std::string_view cmd, std::string_view param);
+void Tryled_RequestAllFilesAccess() { PushCommand("tryled_allfiles", ""); }
+
 static void PushCommand(std::string_view cmd, std::string_view param) {
 	std::lock_guard<std::mutex> guard(frameCommandLock);
 	frameCommands.emplace(std::string(cmd), std::string(param));
@@ -1433,7 +1439,9 @@ extern "C" void JNICALL Java_org_ppsspp_ppsspp_NativeApp_sendMessageFromJava(JNI
 	static InputDeviceID nextInputDeviceID = DEVICE_ID_ANY;
 
 	// Some messages are caught by app-android. TODO: Should be all.
-	if (msg == "moga") {
+	if (msg == "tryled_allfiles") {
+		g_tryledAllFiles = prm == "1";
+	} else if (msg == "moga") {
 		mogaVersion = prm;
 	} else if (msg == "permission_pending") {
 		INFO_LOG(Log::System, "STORAGE PERMISSION: PENDING");

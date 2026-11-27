@@ -1780,6 +1780,33 @@ void MainScreen::update() {
 	UIScreen::update();
 	UpdateUIState(UISTATE_MENU);
 
+	// Tryled: if the last game of another console closed the app, say where it happened.
+	static bool traceChecked = false;
+	if (!traceChecked && screenManager()->topScreen() == this) {
+		traceChecked = true;
+		std::string trace;
+		const Path tracePath = RetroTracePath();
+		if (File::ReadTextFileToString(tracePath, &trace) && !trace.empty()) {
+			std::vector<std::string> lines;
+			SplitString(trace, '\n', lines);
+			while (!lines.empty() && lines.back().empty())
+				lines.pop_back();
+			if (!lines.empty() && lines.back() != "FIN") {
+				std::string shown;
+				const size_t first = lines.size() > 14 ? lines.size() - 14 : 0;
+				for (size_t i = 0; i < lines.size(); i++) {
+					if (i < 2 || i >= first)  // The game and emulator, then the last steps.
+						shown += lines[i].substr(0, 110) + "\n";
+					else if (i == 2 && first > 2)
+						shown += "...\n";
+				}
+				screenManager()->push(new UI::MessagePopupScreen("Tryled se cerró en la última partida",
+					shown + "\nHaz una captura de esto para revisarlo.", "Aceptar", "", [](bool) {}));
+			}
+			File::Rename(tracePath, tracePath.WithReplacedExtension(".shown.log"));
+		}
+	}
+
 	// Game info loads asynchronously, and the clock ticks: refresh the console home now and then.
 	if (consoleTitle_ && !s_startupSoundPlayed && time_now_d() - s_consoleOpenTime > 0.3) {
 		s_startupSoundPlayed = true;

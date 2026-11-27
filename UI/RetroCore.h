@@ -28,6 +28,10 @@ struct RetroCoreInfo {
 // Name to show for a game of another console: the title inside a PS1 EBOOT (.pbp), else the file name.
 std::string TryledGameTitle(const Path &game);
 
+// Trace of the last game launch, shown after an unexpected close (see RetroCore.cpp).
+void RetroTrace(const char *fmt, ...);
+Path RetroTracePath();
+
 // Id for the per-game settings of a game of another console (PSP games use their disc id).
 std::string TryledRetroGameId(const Path &game);
 
@@ -94,6 +98,7 @@ private:
 
 	// GPU cores (RETRO_ENVIRONMENT_SET_HW_RENDER).
 	bool hw_ = false;
+	int framesRun_ = 0;
 	retro_hw_render_callback hwcb_{};
 	std::unique_ptr<RetroGL> gl_;
 
